@@ -5,4 +5,8 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "ubuntu ok" && uname -a
+      - run: echo "ubuntu ok"
+  mac:
+    runs-on: macos-14
+    steps:
+      - run: echo "mac ok" && sw_vers
