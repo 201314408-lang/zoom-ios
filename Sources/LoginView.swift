@@ -1,0 +1,122 @@
+import SwiftUI
+
+struct LoginView: View {
+    var onSuccess: (String) -> Void
+
+    @State private var mobile = ""
+    @State private var code = ""
+    @State private var isSending = false
+    @State private var isLoggingIn = false
+    @State private var errorText: String?
+    @State private var countdown = 0
+    @State private var timer: Timer?
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Zoom")
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text("登录你的车辆账号")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+
+                TextField("手机号", text: $mobile)
+                    .keyboardType(.numberPad)
+                    .textContentType(.telephoneNumber)
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+
+                HStack(spacing: 10) {
+                    TextField("短信验证码", text: $code)
+                        .keyboardType(.numberPad)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+
+                    Button {
+                        sendCode()
+                    } label: {
+                        Text(countdown > 0 ? "\(countdown)s" : (isSending ? "发送中" : "获取验证码"))
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 92, height: 48)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(Theme.accent.opacity(0.18)))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .disabled(countdown > 0 || isSending || mobile.count != 11)
+                }
+
+                Button {
+                    login()
+                } label: {
+                    Text(isLoggingIn ? "登录中…" : "登录")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.accent))
+                        .foregroundStyle(.black)
+                }
+                .disabled(isLoggingIn || code.count != 6)
+
+                if let errorText {
+                    Text(errorText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.red.opacity(0.9))
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 80)
+        }
+        .onDisappear { timer?.invalidate() }
+    }
+
+    private func sendCode() {
+        isSending = true
+        errorText = nil
+        Task {
+            do {
+                try await AuthService.sendCode(mobile: mobile)
+                await MainActor.run {
+                    isSending = false
+                    countdown = 60
+                    startTimer()
+                }
+            } catch {
+                await MainActor.run {
+                    isSending = false
+                    errorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func login() {
+        isLoggingIn = true
+        errorText = nil
+        Task {
+            do {
+                let token = try await AuthService.login(mobile: mobile, code: code)
+                await MainActor.run {
+                    isLoggingIn = false
+                    onSuccess(token)
+                }
+            } catch {
+                await MainActor.run {
+                    isLoggingIn = false
+                    errorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
+            Task { @MainActor in
+                if countdown > 0 { countdown -= 1 } else { t.invalidate() }
+            }
+        }
+    }
+}
