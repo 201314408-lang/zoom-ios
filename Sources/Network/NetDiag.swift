@@ -39,16 +39,25 @@ enum NetDiag {
         return "自检 苹果 \(appleResult)，网关 \(gatewayResult)"
     }
 
+    private static let queue = DispatchQueue(label: "com.zoomclone.diag", qos: .utility, attributes: .concurrent)
+
     private static func status(_ session: URLSession, _ urlString: String) async -> String {
         guard let url = URL(string: urlString) else { return "URL无效" }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
-        do {
-            let (_, response) = try await session.data(for: request)
-            if let http = response as? HTTPURLResponse { return "\(http.statusCode)" }
-            return "非HTTP响应"
-        } catch {
-            return "\(((error as NSError).code))"
+        return await withCheckedContinuation { cont in
+            queue.async {
+                let task = session.dataTask(with: request) { _, response, error in
+                    if let http = response as? HTTPURLResponse {
+                        cont.resume(returning: "\(http.statusCode)")
+                    } else if let error {
+                        cont.resume(returning: "\(((error as NSError).code))")
+                    } else {
+                        cont.resume(returning: "无响应")
+                    }
+                }
+                task.resume()
+            }
         }
     }
 }

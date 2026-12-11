@@ -30,6 +30,10 @@ final class APIClient {
     /// 只有遇到网络错误才整个换掉
     private var session: URLSession
 
+    /// 所有 URLSession 调用都丢到这个队列上执行。
+    /// iDroid 的 URLSession 会在调用线程上阻塞等待，落在主线程就会把界面整个冻住。
+    private let netQueue = DispatchQueue(label: "com.zoomclone.net", qos: .userInitiated, attributes: .concurrent)
+
     private init() {
         session = APIClient.makeSession()
         token = UserDefaults.standard.string(forKey: "access_token")
@@ -135,17 +139,20 @@ final class APIClient {
         request.timeoutInterval = 8
         request.httpBody = body
 
-        // 用老的 dataTask + completion 版本：iDroid 里 async 版 data(for:) 偶发不返回
+        // 用老的 dataTask + completion 版本，并且放到 netQueue 上发：
+        // iDroid 里 URLSession 会阻塞调用线程，主线程发请求必冻界面
         let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
-            let task = self.session.dataTask(with: request) { data, response, error in
-                if let error { cont.resume(throwing: error); return }
-                guard let data, let response else {
-                    cont.resume(throwing: APIError.decode("无响应"))
-                    return
+            self.netQueue.async {
+                let task = self.session.dataTask(with: request) { data, response, error in
+                    if let error { cont.resume(throwing: error); return }
+                    guard let data, let response else {
+                        cont.resume(throwing: APIError.decode("无响应"))
+                        return
+                    }
+                    cont.resume(returning: (data, response))
                 }
-                cont.resume(returning: (data, response))
+                task.resume()
             }
-            task.resume()
         }
         guard let http = response as? HTTPURLResponse else { throw APIError.decode("无响应") }
 
