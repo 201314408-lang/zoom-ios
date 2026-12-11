@@ -247,11 +247,17 @@ final class APIClient {
                form: [String: String]? = nil,
                bearer: String? = nil,
                tokenHeader: String? = nil,
-               iovHeaders: Bool = false) async -> String {
+               iovHeaders: Bool = false,
+               iovMinimal: Bool = false) async -> String {
         guard let url = URL(string: urlString) else { return "\(label) → URL 非法" }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if iovMinimal {
+            // 反编译里 iov 网关只额外加了这一个头（R3/b.smali），官方 App 的其余头都不带
+            request.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("chang-ma", forHTTPHeaderField: "vcs-app-id")
+        }
         if iovHeaders {
             request.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
             request.setValue("chang-ma", forHTTPHeaderField: "vcs-app-id")

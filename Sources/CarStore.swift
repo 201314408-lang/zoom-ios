@@ -16,6 +16,8 @@ final class CarStore: ObservableObject {
     @Published var dumps: [DumpEntry] = []
     /// 上一次运行落盘的 trace，App 被回收后调试页仍能看到
     @Published var lastRunLog: [String] = []
+    /// current/user 的 data，用来给探测取 userId 等候选参数
+    private var lastUserPayload: [String: Any] = [:]
     /// 手动指定的 carId（列表接口一直返回空时用来兜底，写进 UserDefaults）
     @Published var manualCarId: String = UserDefaults.standard.string(forKey: "manual_car_id") ?? ""
 
@@ -49,6 +51,7 @@ final class CarStore: ObservableObject {
         //    这一步无论解析成不成功都不许直接中断，后面还要靠 user/cars 兜底
         if let user = await step("current/user", { try await APIClient.shared.get("/api-auth/oauth/current/user") }) {
             let payload = JK.payload(user)
+            lastUserPayload = payload
             var relations = (payload["vehicleUserRelations"] as? [[String: Any]]) ?? []
             if relations.isEmpty { relations = (user["vehicleUserRelations"] as? [[String: Any]]) ?? [] }
             if relations.isEmpty { relations = JK.listWithVin(in: user) }
@@ -299,6 +302,25 @@ final class CarStore: ObservableObject {
         log("参数探测", await APIClient.shared.probe("S isNev=1", method: "GET",
             urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&isNev=1",
             tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("T1 只vcs-app-id+query", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0",
+            iovMinimal: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("T2 只vcs-app-id+token头", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?type=0",
+            tokenHeader: mms, iovMinimal: true))
+        await gsleep(2)
+
+        let userId = JK.str(lastUserPayload, ["userId", "iovUserId", "memberId", "id"]) ?? ""
+        log("参数探测", "current/user 取到的 userId：\(userId.isEmpty ? "无" : userId)")
+        if !userId.isEmpty {
+            log("参数探测", await APIClient.shared.probe("U1 带userId", method: "GET",
+                urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&userId=" + userId,
+                iovMinimal: true))
+        }
         log("参数探测", "结束")
     }
 
