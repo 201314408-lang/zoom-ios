@@ -97,7 +97,7 @@ final class CarStore: ObservableObject {
                 if !dumps.contains(where: { $0.title == "iov·user/cars" }) {
                     dumps.append(DumpEntry(title: "iov·user/cars", text: JK.pretty(listJSON)))
                 }
-                let dicts = JK.carDicts(in: listJSON)
+                let dicts = parseIovCars(listJSON)
                 let parsed = dicts.compactMap { CarSummary(json: $0) }
                 if !parsed.isEmpty {
                     let preferred = dicts.first(where: { isDefaultCar($0) }).flatMap { CarSummary(json: $0) }
@@ -192,6 +192,20 @@ final class CarStore: ObservableObject {
         }
     }
 
+    /// iov 的车辆列表：正规结构是 {data: {carList: [...]}}，
+    /// 也兼容 data 本身就是数组 / list / records / cars 这几种写法。
+    private func parseIovCars(_ json: [String: Any]) -> [[String: Any]] {
+        let data = json["data"] ?? json
+        if let list = data as? [[String: Any]], !list.isEmpty { return list }
+        if let dict = data as? [String: Any] {
+            for key in ["carList", "list", "records", "cars", "rows", "dataList"] {
+                if let list = dict[key] as? [[String: Any]], !list.isEmpty { return list }
+            }
+            if dict["carId"] != nil || dict["vin"] != nil { return [dict] }
+        }
+        return JK.carDicts(in: json)
+    }
+
     /// 调试用：iov 车辆列表参数/令牌的各种组合，看哪种能返回车辆
     func probeCarsParams() async {
         let mms = mmsToken ?? ""
@@ -225,6 +239,21 @@ final class CarStore: ObservableObject {
 
         log("参数探测", await APIClient.shared.probe("M car/data carId=vin GET", method: "GET",
             urlString: iov + "/app-third/api/car/data?carId=" + vin + "&keys=*&token=" + mms,
+            tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("N1 只带token头", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?type=0",
+            tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("N2 只带query token", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0",
+            iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("O 带vin参数", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&vin=" + vin,
             tokenHeader: mms, iovHeaders: true))
         log("参数探测", "结束")
     }
