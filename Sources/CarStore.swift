@@ -153,6 +153,48 @@ final class CarStore: ObservableObject {
         }
     }
 
+    /// 调试用：把几个可能的 carId 来源逐个打一遍，一行一条结果
+    func probeCarIdSources() async {
+        let mms = mmsToken
+        let login = APIClient.shared.token
+        let t = mms ?? login ?? ""
+        let vin = cars.first?.vin ?? ""
+        log("探测", "开始 · token=\(mms != nil ? "车控票" : "登录token") · vin=\(vin.isEmpty ? "空" : vin)")
+
+        let base = "https://appapi.changan-mazda.com.cn"
+        let iov = "https://m.iov.changan.com.cn"
+
+        log("探测", await APIClient.shared.probe("A appapi·user/cars·form", method: "POST",
+            urlString: base + "/app-third/api/user/cars", form: ["token": t, "type": "0"]))
+        await gsleep(2.5)
+
+        log("探测", await APIClient.shared.probe("B appapi·user/cars·get", method: "GET",
+            urlString: base + "/app-third/api/user/cars?token=" + t + "&type=0"))
+        await gsleep(2.5)
+
+        if !vin.isEmpty {
+            log("探测", await APIClient.shared.probe("C appapi·detail-by-vin", method: "POST",
+                urlString: base + "/app-third/api/v2/car/get-detail-by-vin",
+                form: ["token": t, "vin": vin, "type": "5"]))
+            await gsleep(2.5)
+        }
+
+        log("探测", await APIClient.shared.probe("D appapi·memberVehicle", method: "POST",
+            urlString: base + "/api-user/carManager/memberVehicle"))
+        await gsleep(2.5)
+
+        log("探测", await APIClient.shared.probe("E iov·user/cars·form", method: "POST",
+            urlString: iov + "/app-third/api/user/cars", form: ["token": t, "type": "0"],
+            tokenHeader: t, bearer: login, iovHeaders: true))
+        await gsleep(2.5)
+
+        log("探测", await APIClient.shared.probe("F iov·car/data·form", method: "POST",
+            urlString: iov + "/app-third/api/car/data",
+            form: ["carId": cars.first?.carId ?? "", "keys": "*", "token": t],
+            tokenHeader: t, bearer: login, iovHeaders: true))
+        log("探测", "结束")
+    }
+
     /// Task 被系统取消（切页面 / App 进后台）时后续步骤不会执行，这里显式留痕
     private func aborted() -> Bool {
         if Task.isCancelled {
@@ -179,15 +221,26 @@ final class CarStore: ObservableObject {
         let ticket = mmsToken ?? APIClient.shared.token ?? ""
 
         do {
-            let json = try await APIClient.shared.get(
-                "/app-third/api/car/data",
-                query: [
+            // 接口指南（EZ-60 实测）：car/data 是 POST 表单 carId + keys=* + token；
+            // 拿不到再退回 GET 带 query，兼容老写法。
+            var json: [String: Any]
+            do {
+                json = try await APIClient.shared.postForm("/app-third/api/car/data", fields: [
                     "carId": car.carId,
-                    "token": ticket,
                     "keys": "*",
-                    "isNev": "0"
-                ]
-            )
+                    "token": ticket
+                ])
+            } catch {
+                json = try await APIClient.shared.get(
+                    "/app-third/api/car/data",
+                    query: [
+                        "carId": car.carId,
+                        "token": ticket,
+                        "keys": "*",
+                        "isNev": "0"
+                    ]
+                )
+            }
             if !dumps.contains(where: { $0.title == "car/data" }) {
                 dumps.append(DumpEntry(title: "car/data", text: JK.pretty(json)))
             }
@@ -240,9 +293,12 @@ final class CarStore: ObservableObject {
             state.locked = (lock != 1)
         }
 
-        // 空调：airStatus 在顶层或 air.status 里
-        let airStatus = JK.int(d, ["airStatus"]) ?? JK.int(air, ["status"])
-        if let airStatus { state.acOn = (airStatus == 1) }
+        // 空调开关：EZ-60 实测只有 airConditioningHairRatings 可信（0 关 / 1 开）；
+        // airStatus 与 air.status 开关都返回 0，只能当兜底。
+        let acFlag = JK.int(d, ["airConditioningHairRatings"])
+            ?? JK.int(d, ["airStatus"])
+            ?? JK.int(air, ["status"])
+        if let acFlag { state.acOn = (acFlag == 1) }
 
         let rawTemp = JK.dbl(d, ["airConditioningSetTemperature", "airTemp", "temperature", "vehicleTemperature", "insideTemp"])
             ?? JK.dbl(air, ["temperature"])

@@ -152,6 +152,51 @@ final class APIClient {
         }
         return json
     }
+
+    // MARK: - 调试探测（不走重试逻辑，直接给一行结果）
+
+    func probe(_ label: String, method: String, urlString: String,
+               form: [String: String]? = nil,
+               bearer: String? = nil,
+               tokenHeader: String? = nil,
+               iovHeaders: Bool = false) async -> String {
+        guard let url = URL(string: urlString) else { return "\(label) → URL 非法" }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if iovHeaders {
+            request.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("chang-ma", forHTTPHeaderField: "vcs-app-id")
+            request.setValue("7da65c5b1c9f4951911989697ea89316", forHTTPHeaderField: "x-vcs-app-id")
+            request.setValue("mazda", forHTTPHeaderField: "app-code")
+            request.setValue("\(Int(Date().timeIntervalSince1970 * 1000))", forHTTPHeaderField: "X-VCS-Timestamp")
+            request.setValue("", forHTTPHeaderField: "X-VCS-User-Token")
+            request.setValue("", forHTTPHeaderField: "X-REQUEST-TENANTID")
+        }
+        if let bearer, !bearer.isEmpty {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
+        if let tokenHeader, !tokenHeader.isEmpty {
+            request.setValue(tokenHeader, forHTTPHeaderField: "token")
+        }
+        if let form {
+            var comps = URLComponents()
+            comps.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+            request.httpBody = (comps.percentEncodedQuery ?? "").data(using: .utf8)
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let biz = json?["code"].map { "\($0)" } ?? "-"
+            let msg = (json?["message"] as? String) ?? (json?["msg"] as? String) ?? ""
+            let preview = msg.isEmpty ? (String(data: data.prefix(50), encoding: .utf8) ?? "") : msg
+            return "\(label) → HTTP \(code) · code \(biz) · \(preview.prefix(48))"
+        } catch {
+            return "\(label) → err \(((error as NSError).code))"
+        }
+    }
 }
 
 /// 登录态
