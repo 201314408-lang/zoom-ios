@@ -35,49 +35,68 @@ final class CarStore: ObservableObject {
         resetDiagnostics()
         defer { isLoading = false }
 
+        var vin: String?
+
         // 1. 当前用户：data.vehicleUserRelations 里就有 vin / 车牌 / 车系
-        guard let user = await step("current/user", { try await APIClient.shared.get("/api-auth/oauth/current/user") }) else {
-            errorText = errorText ?? "用户信息获取失败"
-            return
-        }
+        //    这一步无论解析成不成功都不许直接中断，后面还要靠 user/cars 兜底
+        if let user = await step("current/user", { try await APIClient.shared.get("/api-auth/oauth/current/user") }) {
+            let payload = JK.payload(user)
+            var relations = (payload["vehicleUserRelations"] as? [[String: Any]]) ?? []
+            if relations.isEmpty { relations = (user["vehicleUserRelations"] as? [[String: Any]]) ?? [] }
+            if relations.isEmpty { relations = JK.listWithVin(in: user) }
 
-        let relations = JK.listWithVin(in: user)
-        let picked = relations.first { ($0["isDefault"] as? Bool) == true } ?? relations.first
-        guard let picked, let vin = JK.str(picked, ["vin"]) else {
-            errorText = "账号下没找到车辆"
-            return
-        }
-        if let car = CarSummary(json: picked) { cars = [car] }
-        log("车辆", JK.str(picked, ["licensePlateNumber", "plate", "series"]) ?? vin)
-
-        await pause()
-
-        // 2. 车控票：body 只有 {vin}
-        var ticket = APIClient.shared.token ?? ""
-        if let resp = await step("mmsToken", { try await APIClient.shared.post("/api-auth/oauth/user/mmsToken", body: ["vin": vin]) }) {
-            if let t = JK.str(JK.payload(resp), ["access_token", "accessToken", "token"]) {
-                mmsToken = t
-                ticket = t
-                log("车控票", "已获取")
+            let picked = relations.first(where: { isDefaultCar($0) }) ?? relations.first
+            if let picked, let v = JK.str(picked, ["vin", "VIN"]) {
+                vin = v
+                if let car = CarSummary(json: picked) {
+                    cars = [car]
+                } else if let car = CarSummary(json: ["vin": v]) {
+                    cars = [car]
+                }
+                log("车辆", "共 \(relations.count) 台 · " + (JK.str(picked, ["licensePlateNumber", "modelName", "series"]) ?? v))
             } else {
-                log("车控票", "未返回，沿用登录 token")
+                let keys = payload.keys.sorted().prefix(14).joined(separator: ",")
+                log("车辆", "current/user 里没取到 vin（\(relations.count) 条关联）· 顶层键：\(keys)")
             }
         }
 
-        await pause()
+        // 2. 车控票：body 只有 {vin}
+        var ticket = APIClient.shared.token ?? ""
+        if let v = vin {
+            await pause()
+            if let resp = await step("mmsToken", { try await APIClient.shared.post("/api-auth/oauth/user/mmsToken", body: ["vin": v]) }) {
+                if let t = JK.str(JK.payload(resp), ["access_token", "accessToken", "token"]) {
+                    mmsToken = t
+                    ticket = t
+                    log("车控票", "已获取")
+                } else {
+                    log("车控票", "未返回，沿用登录 token")
+                }
+            }
+        }
 
         // 3. 车详：拿 carId（表单 token/vin/type=5）
-        if let detail = await step("detail-by-vin", {
-            try await APIClient.shared.postForm(
-                "/app-third/api/v2/car/get-detail-by-vin",
-                fields: ["token": ticket, "vin": vin, "type": "5"]
-            )
-        }) {
-            let d = JK.payload(detail)
-            if let carId = JK.str(d, ["carId"]), var car = cars.first {
-                car.carId = carId
-                cars = [car]
-                log("carId", carId)
+        if let v = vin {
+            await pause()
+            if let detail = await step("detail-by-vin", {
+                try await APIClient.shared.postForm(
+                    "/app-third/api/v2/car/get-detail-by-vin",
+                    fields: ["token": ticket, "vin": v, "type": "5"]
+                )
+            }) {
+                let d = JK.payload(detail)
+                if let carId = JK.str(d, ["carId", "id"]), var car = cars.first {
+                    car.carId = carId
+                    cars = [car]
+                    log("carId", carId)
+                } else if let carId = JK.str(JK.sub(d, "carInfo"), ["carId", "id"]), var car = cars.first {
+                    car.carId = carId
+                    cars = [car]
+                    log("carId", carId)
+                } else {
+                    let keys = d.keys.sorted().prefix(14).joined(separator: ",")
+                    log("carId", "车详里没取到 · 键：\(keys)")
+                }
             }
         }
 
@@ -90,14 +109,27 @@ final class CarStore: ObservableObject {
                 let dicts = JK.carDicts(in: listJSON)
                 let parsed = dicts.compactMap { CarSummary(json: $0) }
                 if !parsed.isEmpty {
-                    cars = parsed
+                    let preferred = dicts.first(where: { isDefaultCar($0) }).flatMap { CarSummary(json: $0) }
+                    if let preferred { cars = [preferred] + parsed.filter { $0.carId != preferred.carId } } else { cars = parsed }
                     log("车辆列表", "\(parsed.count) 台")
+                } else {
+                    log("车辆列表", "解析为空")
                 }
             }
         }
 
         // 4. 车况
         await refreshState()
+        if errorText == nil, cars.first?.carId.isEmpty != false {
+            errorText = "没拿到 carId，车况拉不了（见调试页步骤）"
+        }
+    }
+
+    private func isDefaultCar(_ d: [String: Any]) -> Bool {
+        if let b = d["isDefault"] as? Bool { return b }
+        if let i = d["isDefault"] as? Int { return i == 1 }
+        if let s = d["isDefault"] as? String { return s == "1" || s.lowercased() == "true" }
+        return false
     }
 
     /// 只刷车况（/app-third/api/car/data），定时器与下拉刷新都走这里
