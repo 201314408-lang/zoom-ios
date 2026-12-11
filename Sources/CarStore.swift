@@ -84,9 +84,12 @@ final class CarStore: ObservableObject {
         //     GET https://m.iov.changan.com.cn/app-third/api/user/cars?token=<车控票>&type=0
         if aborted() { return }
         let tokenForIov = mmsToken ?? APIClient.shared.token ?? ""
-        if !tokenForIov.isEmpty {
+        for attempt in 0..<2 {
+            if cars.first?.carId.isEmpty == false { break }
+            if attempt > 0 { await gsleep(2) }
+            if tokenForIov.isEmpty { break }
             await pause()
-            if let listJSON = await step("iov·user/cars", {
+            if let listJSON = await step(attempt == 0 ? "iov·user/cars" : "iov·user/cars 重试", {
                 try await APIClient.shared.iovGet("/app-third/api/user/cars",
                                                    query: ["token": tokenForIov, "type": "0"],
                                                    token: tokenForIov)
@@ -107,8 +110,11 @@ final class CarStore: ObservableObject {
                     let hasCarId = cars.first?.carId.isEmpty == false
                     log("iov 车辆", "\(parsed.count) 台 · carId " + (hasCarId ? cars.first!.carId : "无"))
                 } else {
-                    let keys = JK.payload(listJSON).keys.sorted().prefix(10).joined(separator: ",")
-                    log("iov 车辆", "解析为空 · 键：\(keys)")
+                    let payloadKeys = JK.payload(listJSON).keys.sorted().prefix(8).joined(separator: ",")
+                    let itemKeys = JK.carDicts(in: listJSON).first.map { d in
+                        d.keys.sorted().prefix(10).joined(separator: ",")
+                    } ?? "无车辆条目"
+                    log("iov 车辆", "解析为空 · 外层键：\(payloadKeys) · 条目键：\(itemKeys)")
                 }
             }
         }

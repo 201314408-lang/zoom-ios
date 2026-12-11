@@ -34,20 +34,36 @@ final class APIClient {
 
     private let base = URL(string: "https://appapi.changan-mazda.com.cn")!
 
-    /// 一个长期复用的 session（iDroid 里每条请求都新建 session 反而会卡住）
-    private let session: URLSession
+    /// 一个长期复用的 session（iDroid 里每条请求都新建 session 反而会卡住）。
+    /// 但 iDroid 会偶发整条连接失效（连苹果都报 -1009），这时必须换一个新 session 才恢复。
+    private var session: URLSession
 
     /// access_token，登录后由 AuthService 写入
     var token: String?
 
-    private init() {
+    private static func makeConfig() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 20
+        config.timeoutIntervalForResource = 25
         config.waitsForConnectivity = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: config)
+        return config
+    }
+
+    private init() {
+        session = URLSession(configuration: APIClient.makeConfig())
         token = UserDefaults.standard.string(forKey: "access_token")
+    }
+
+    /// 连接整体失效时重建 session（iDroid 上 -1009 大多靠这一步恢复）
+    private func resetSession() {
+        session.invalidateAndCancel()
+        session = URLSession(configuration: APIClient.makeConfig())
+    }
+
+    private func isNetworkDown(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain || error is URLError
     }
 
     // MARK: - 对外
@@ -91,16 +107,17 @@ final class APIClient {
     /// 重试之间的等待必须用 gsleep —— Task.sleep 在这种环境里不恢复。
     private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8") async throws -> [String: Any] {
         var queueRetries = 3
-        var netRetries = 3
+        var netRetries = 5
         while true {
             do {
                 return try await sendOnce(url: url, method: method, body: body, contentType: contentType)
             } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && queueRetries > 0 {
                 queueRetries -= 1
                 await gsleep(3)
-            } catch is URLError where netRetries > 0 {
+            } catch let error where isNetworkDown(error) && netRetries > 0 {
                 netRetries -= 1
-                await gsleep(0.6)
+                resetSession()
+                await gsleep(1.2)
             }
         }
     }
@@ -177,16 +194,17 @@ final class APIClient {
 
     private func iovSend(url: URL, body: Data?, contentType: String?, token: String) async throws -> [String: Any] {
         var queueRetries = 3
-        var netRetries = 3
+        var netRetries = 6
         while true {
             do {
                 return try await iovSendOnce(url: url, body: body, contentType: contentType, token: token)
             } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && queueRetries > 0 {
                 queueRetries -= 1
                 await gsleep(3)
-            } catch is URLError where netRetries > 0 {
+            } catch let error where isNetworkDown(error) && netRetries > 0 {
                 netRetries -= 1
-                await gsleep(0.6)
+                resetSession()
+                await gsleep(1.2)
             }
         }
     }
