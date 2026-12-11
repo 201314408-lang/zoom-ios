@@ -26,9 +26,29 @@ final class APIClient {
     /// access_token，登录后由 AuthService 写入
     var token: String?
 
+    /// 长期复用一个 session（iDroid 里每条请求都新建 session 反而会卡住），
+    /// 只有遇到网络错误才整个换掉
+    private var session: URLSession
+
     private init() {
-        // 每次请求都新建 session（见 makeSession）：iDroid 里复用连接偶发 -1009
+        session = APIClient.makeSession()
         token = UserDefaults.standard.string(forKey: "access_token")
+    }
+
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
+        config.waitsForConnectivity = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: config)
+    }
+
+    /// 连接池状态坏了（-1009 之类）就整体重建，下一条请求走全新连接
+    private func resetSession() {
+        session.invalidateAndCancel()
+        session = APIClient.makeSession()
     }
 
     // MARK: - 对外
@@ -73,21 +93,18 @@ final class APIClient {
     /// 换一个全新的 session 重发往往就好了，所以这里也对 URLError 重试。
     private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8") async throws -> [String: Any] {
         var queueRetries = 3
-        var netRetries = 4
-        var attempt = 0
+        var netRetries = 3
         while true {
-            attempt += 1
             do {
-                // 奇数次用全新 ephemeral session（不复用连接池），偶数次退回 shared
-                return try await sendOnce(url: url, method: method, body: body,
-                                          contentType: contentType, useShared: attempt % 2 == 0)
+                return try await sendOnce(url: url, method: method, body: body, contentType: contentType)
             } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && queueRetries > 0 {
                 queueRetries -= 1
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-            } catch let error as URLError where netRetries > 0 {
+            } catch is URLError where netRetries > 0 {
                 netRetries -= 1
-                _ = error
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                // 换掉整个 session 再发，绕开坏掉的连接池
+                resetSession()
+                try? await Task.sleep(nanoseconds: 800_000_000)
             }
         }
     }
@@ -96,19 +113,7 @@ final class APIClient {
         code == 500 && (detail.contains("排队") || detail.contains("稍候"))
     }
 
-    private func makeSession() -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 15
-        // iDroid 下 waitsForConnectivity=true 会让任务永远等它的网络状态机，必须关掉
-        config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 1
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpShouldSetCookies = false
-        return URLSession(configuration: config)
-    }
-
-    private func sendOnce(url: URL, method: String, body: Data?, contentType: String, useShared: Bool) async throws -> [String: Any] {
+    private func sendOnce(url: URL, method: String, body: Data?, contentType: String) async throws -> [String: Any] {
         let signTime = Signer.signTime()
         let nonce = Signer.nonce()
 
@@ -130,15 +135,7 @@ final class APIClient {
         request.timeoutInterval = 8
         request.httpBody = body
 
-        let activeSession: URLSession = useShared ? .shared : makeSession()
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await activeSession.data(for: request)
-        } catch {
-            if !useShared { activeSession.invalidateAndCancel() }
-            throw error
-        }
-        if !useShared { activeSession.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.decode("无响应") }
 
         // 先解析服务端返回体：网关连业务错误也常用 HTTP 500 承载，真实原因在 message 里

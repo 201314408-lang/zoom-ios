@@ -76,6 +76,18 @@ struct LoginView: View {
         isSending = true
         errorText = nil
         Task {
+            // 兜底看门狗：iDroid 里 URLSession 的超时不一定生效，界面不能被卡死
+            let watchdog = Task {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    if isSending {
+                        isSending = false
+                        errorText = "发送超时：15 秒没有任何响应"
+                    }
+                }
+            }
+            defer { watchdog.cancel() }
             do {
                 try await AuthService.sendCode(mobile: mobile)
                 await MainActor.run {
@@ -97,6 +109,17 @@ struct LoginView: View {
         isLoggingIn = true
         errorText = nil
         Task {
+            let watchdog = Task {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    if isLoggingIn {
+                        isLoggingIn = false
+                        errorText = "登录超时：15 秒没有任何响应"
+                    }
+                }
+            }
+            defer { watchdog.cancel() }
             do {
                 let token = try await AuthService.login(mobile: mobile, code: code)
                 await MainActor.run {
