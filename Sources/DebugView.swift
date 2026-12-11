@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 调试页：把每一步接口调用结果和原始 JSON 摊开展示，方便定位字段名
 struct DebugView: View {
@@ -18,6 +19,12 @@ struct DebugView: View {
                                 .foregroundStyle(Theme.accent)
                         }
 
+                        if let errorText = store.errorText {
+                            Text("当前错误：\(errorText)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color.red.opacity(0.9))
+                        }
+
                         section("调用步骤") {
                             if store.stepLog.isEmpty {
                                 Text("暂无记录").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -25,6 +32,16 @@ struct DebugView: View {
                                 ForEach(Array(store.stepLog.enumerated()), id: \.offset) { _, line in
                                     Text(line)
                                         .font(.system(size: 12, design: .monospaced))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+
+                        if !store.lastRunLog.isEmpty {
+                            section("上次运行（已落盘）") {
+                                ForEach(Array(store.lastRunLog.enumerated()), id: \.offset) { _, line in
+                                    Text(line)
+                                        .font(.system(size: 11, design: .monospaced))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
@@ -53,6 +70,20 @@ struct DebugView: View {
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(RoundedRectangle(cornerRadius: 14).fill(Theme.accent.opacity(0.2)))
                                 .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let text = (store.stepLog + ["", "—— 原始响应 ——"]
+                                        + store.dumps.flatMap { ["【\($0.title)】", $0.text, ""] })
+                                .joined(separator: "\n")
+                            UIPasteboard.general.string = text
+                        } label: {
+                            Text("复制全部日志")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                     }

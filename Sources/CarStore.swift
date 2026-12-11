@@ -14,6 +14,10 @@ final class CarStore: ObservableObject {
     @Published var currentStep: String?
     /// 每个接口的原始响应，调试页展示
     @Published var dumps: [DumpEntry] = []
+    /// 上一次运行落盘的 trace，App 被回收后调试页仍能看到
+    @Published var lastRunLog: [String] = []
+
+    init() { loadLastTrace() }
 
     struct DumpEntry: Identifiable {
         let id = UUID()
@@ -61,6 +65,7 @@ final class CarStore: ObservableObject {
         }
 
         // 2. 车控票：body 只有 {vin}
+        if aborted() { return }
         var ticket = APIClient.shared.token ?? ""
         if let v = vin {
             await pause()
@@ -76,6 +81,7 @@ final class CarStore: ObservableObject {
         }
 
         // 3. 车详：拿 carId（表单 token/vin/type=5）
+        if aborted() { return }
         if let v = vin {
             await pause()
             if let detail = await step("detail-by-vin", {
@@ -101,6 +107,7 @@ final class CarStore: ObservableObject {
         }
 
         // 3b. 车详没给 carId 时，退回 user/cars 再试一次
+        if aborted() { return }
         if cars.first?.carId.isEmpty != false {
             await pause()
             if let listJSON = await step("user/cars", {
@@ -123,6 +130,15 @@ final class CarStore: ObservableObject {
         if errorText == nil, cars.first?.carId.isEmpty != false {
             errorText = "没拿到 carId，车况拉不了（见调试页步骤）"
         }
+    }
+
+    /// Task 被系统取消（切页面 / App 进后台）时后续步骤不会执行，这里显式留痕
+    private func aborted() -> Bool {
+        if Task.isCancelled {
+            log("链路", "已取消，后续步骤未执行（点「重新拉取全部接口」重试）")
+            return true
+        }
+        return false
     }
 
     private func isDefaultCar(_ d: [String: Any]) -> Bool {
@@ -247,21 +263,41 @@ final class CarStore: ObservableObject {
     private func step(_ title: String, _ work: () async throws -> [String: Any]) async -> [String: Any]? {
         currentStep = title
         defer { currentStep = nil }
+        // 先占位，请求卡住时调试页也能看到卡在哪一步
+        stepLog.append("▷ \(title) 请求中…")
+        persistTrace()
         do {
             let json = try await work()
             dumps.append(DumpEntry(title: title, text: JK.pretty(json)))
-            log(title, "成功")
+            replaceLine(prefix: "▷ \(title)", with: "\(title) · 成功")
             return json
         } catch {
             let detail = await NetDiag.describe(error)
-            log(title, "失败：\(detail)")
+            replaceLine(prefix: "▷ \(title)", with: "\(title) · 失败：\(detail)")
             if errorText == nil { errorText = "\(title) 失败：\(detail)" }
             return nil
         }
     }
 
+    private func replaceLine(prefix: String, with text: String) {
+        if let i = stepLog.lastIndex(where: { $0.hasPrefix(prefix) }) { stepLog[i] = text } else { stepLog.append(text) }
+        persistTrace()
+    }
+
     private func log(_ title: String, _ result: String) {
         stepLog.append("\(title) · \(result)")
+        persistTrace()
+    }
+
+    /// 把当前 trace 落到 UserDefaults，App 被杀/被系统回收后调试页还能看到上次跑到哪
+    private func persistTrace() {
+        var lines = stepLog
+        lines.append("— 车辆 \(cars.first.map { "\($0.plate) \($0.carId)" } ?? "无") · mmsToken \(mmsToken == nil ? "无" : "有") · 落盘 \(Date().formatted(date: .omitted, time: .standard))")
+        UserDefaults.standard.set(lines, forKey: "trace_v1")
+    }
+
+    private func loadLastTrace() {
+        lastRunLog = UserDefaults.standard.stringArray(forKey: "trace_v1") ?? []
     }
 
     private func resetDiagnostics() {
