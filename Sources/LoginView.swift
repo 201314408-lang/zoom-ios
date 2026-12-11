@@ -84,9 +84,10 @@ struct LoginView: View {
                     startTimer()
                 }
             } catch {
+                let detail = await NetDiag.describe(error)
                 await MainActor.run {
                     isSending = false
-                    errorText = error.localizedDescription
+                    errorText = detail
                 }
             }
         }
@@ -103,9 +104,10 @@ struct LoginView: View {
                     onSuccess(token)
                 }
             } catch {
+                let detail = await NetDiag.describe(error)
                 await MainActor.run {
                     isLoggingIn = false
-                    errorText = error.localizedDescription
+                    errorText = detail
                 }
             }
         }

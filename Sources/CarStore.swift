@@ -22,7 +22,7 @@ final class CarStore: ObservableObject {
                 errorText = "没有返回车辆数据"
             }
         } catch {
-            errorText = error.localizedDescription
+            errorText = await NetDiag.describe(error)
         }
     }
 
@@ -36,7 +36,7 @@ final class CarStore: ObservableObject {
             )
             applyState(json)
         } catch {
-            errorText = error.localizedDescription
+            errorText = await NetDiag.describe(error)
         }
     }
 

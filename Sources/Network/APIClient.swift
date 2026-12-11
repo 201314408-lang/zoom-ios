@@ -28,8 +28,10 @@ final class APIClient {
     var token: String?
 
     private init() {
-        let config = URLSessionConfiguration.default
+        // 用 ephemeral 配置：不落盘缓存、不继承磁盘缓存状态，虚拟化/越狱环境里更稳
+        let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
+        config.waitsForConnectivity = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: config)
         token = UserDefaults.standard.string(forKey: "access_token")
