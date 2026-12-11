@@ -37,11 +37,15 @@ final class CarStore: ObservableObject {
             try await APIClient.shared.get("/api-auth/oauth/current/user")
         }
 
+        await pause()
+
         // 2. 社区绑定车辆，用来先拿到 vin
         var vin = ""
         if let member = await step("memberVehicle", { try await APIClient.shared.get("/api-user/carManager/memberVehicle") }) {
             vin = JK.carDicts(in: member).first.flatMap { JK.str($0, ["vin", "VIN"]) } ?? ""
         }
+
+        await pause()
 
         // 3. 车控票
         if vin.isEmpty { vin = cars.first?.vin ?? "" }
@@ -54,6 +58,8 @@ final class CarStore: ObservableObject {
         }
 
         let ticket = mmsToken ?? APIClient.shared.token ?? ""
+
+        await pause()
 
         // 4. 车辆列表：原版是 POST 表单 {token, type:"0"}
         guard let listJSON = await step("user/cars", {
@@ -71,6 +77,8 @@ final class CarStore: ObservableObject {
             return
         }
         if vin.isEmpty { vin = car.vin }
+
+        await pause()
 
         // 5. 车详：补 carId 等信息
         _ = await step("detail-by-vin", {
@@ -179,6 +187,11 @@ final class CarStore: ObservableObject {
     private func normalizeTemp(_ value: Double) -> Int {
         let v = value > 40 ? value / 10 : value
         return clamp(Int(v.rounded()), 16, 32)
+    }
+
+    /// 网关同一账号同时只放行一个请求，链路里每步之间留点间隔，减少撞「排队中」
+    private func pause() async {
+        try? await Task.sleep(nanoseconds: 800_000_000)
     }
 
     private func clamp(_ v: Int, _ low: Int, _ high: Int) -> Int {

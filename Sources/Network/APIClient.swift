@@ -73,7 +73,25 @@ final class APIClient {
 
     // MARK: - 内部
 
-    private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8") async throws -> [String: Any] {
+    /// 网关对「同一账号同时只有一个请求」有排队约束，撞上就返回
+    /// HTTP 500 + 「目前您的请求排队中」。这类是瞬时的，等一会儿重试即可。
+    private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8", attempts: Int = 4) async throws -> [String: Any] {
+        var remaining = attempts
+        while true {
+            remaining -= 1
+            do {
+                return try await sendOnce(url: url, method: method, body: body, contentType: contentType)
+            } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && remaining > 0 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    private func isQueued(code: Int, detail: String) -> Bool {
+        code == 500 && (detail.contains("排队") || detail.contains("稍候"))
+    }
+
+    private func sendOnce(url: URL, method: String, body: Data?, contentType: String) async throws -> [String: Any] {
         let signTime = Signer.signTime()
         let nonce = Signer.nonce()
 
