@@ -135,7 +135,18 @@ final class APIClient {
         request.timeoutInterval = 8
         request.httpBody = body
 
-        let (data, response) = try await session.data(for: request)
+        // 用老的 dataTask + completion 版本：iDroid 里 async 版 data(for:) 偶发不返回
+        let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
+            let task = self.session.dataTask(with: request) { data, response, error in
+                if let error { cont.resume(throwing: error); return }
+                guard let data, let response else {
+                    cont.resume(throwing: APIError.decode("无响应"))
+                    return
+                }
+                cont.resume(returning: (data, response))
+            }
+            task.resume()
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.decode("无响应") }
 
         // 先解析服务端返回体：网关连业务错误也常用 HTTP 500 承载，真实原因在 message 里

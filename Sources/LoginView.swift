@@ -6,6 +6,7 @@ struct LoginView: View {
     @State private var mobile = ""
     @State private var code = ""
     @State private var isSending = false
+    @State private var elapsed = 0
     @State private var isLoggingIn = false
     @State private var errorText: String?
     @State private var countdown = 0
@@ -58,6 +59,12 @@ struct LoginView: View {
                 }
                 .disabled(isLoggingIn || code.count != 6)
 
+                if isSending {
+                    Text("已等待 \(elapsed)s —— 数字不走就是界面被冻住了")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
                 if let errorText {
                     Text(errorText)
                         .font(.system(size: 12))
@@ -75,15 +82,24 @@ struct LoginView: View {
     private func sendCode() {
         isSending = true
         errorText = nil
+        elapsed = 0
         Task {
+            let ticker = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { return }
+                    await MainActor.run { if isSending { elapsed += 1 } }
+                }
+            }
+            defer { ticker.cancel() }
             // 兜底看门狗：iDroid 里 URLSession 的超时不一定生效，界面不能被卡死
             let watchdog = Task {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
                 if Task.isCancelled { return }
                 await MainActor.run {
                     if isSending {
                         isSending = false
-                        errorText = "发送超时：15 秒没有任何响应"
+                        errorText = "发送超时：12 秒没有任何响应"
                     }
                 }
             }
@@ -110,12 +126,12 @@ struct LoginView: View {
         errorText = nil
         Task {
             let watchdog = Task {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
                 if Task.isCancelled { return }
                 await MainActor.run {
                     if isLoggingIn {
                         isLoggingIn = false
-                        errorText = "登录超时：15 秒没有任何响应"
+                        errorText = "登录超时：12 秒没有任何响应"
                     }
                 }
             }
