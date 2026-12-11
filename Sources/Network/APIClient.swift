@@ -100,7 +100,8 @@ final class APIClient {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 15
-        config.waitsForConnectivity = true
+        // iDroid 下 waitsForConnectivity=true 会让任务永远等它的网络状态机，必须关掉
+        config.waitsForConnectivity = false
         config.httpMaximumConnectionsPerHost = 1
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpShouldSetCookies = false
@@ -126,6 +127,7 @@ final class APIClient {
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 8
         request.httpBody = body
 
         let activeSession: URLSession = useShared ? .shared : makeSession()
