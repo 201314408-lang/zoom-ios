@@ -24,10 +24,11 @@ struct MainView: View {
         }
         .task {
             if store.cars.isEmpty {
-                await store.loadCars()
-                await store.refreshState()
+                await store.bootstrap()
+                store.startAutoRefresh()
             }
         }
+        .onDisappear { store.stopAutoRefresh() }
     }
 }
 

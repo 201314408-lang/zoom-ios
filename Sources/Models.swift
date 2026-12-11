@@ -21,37 +21,53 @@ enum MainTab: Int, CaseIterable, Identifiable {
     }
 }
 
-/// 车辆实时状态。字段接真实接口前先用本地默认值占位。
-struct CarState: Equatable {
+/// 车辆实时状态。全部为可选值：接口没返回的字段显示「—」，不再用假数据占位。
+struct VehicleState {
+    var carId: String = ""
     var vin: String = ""
-    var soc: Int = 78
-    var rangeKm: Int = 119
-    var fuelLiter: Double = 17
-    var fuelRangeKm: Int = 301
-    var locked: Bool = true
-    var acOn: Bool = false
-    var acTemp: Int = 24
-    var totalKm: Int = 1108
-    var lastSync: String = "--:--"
-    var tirePressure: Int = 269
-    var location: String = "定位中"
+
+    var soc: Int?               // 电量 %
+    var rangeKm: Int?           // 纯电续航 km
+    var fuelPercent: Int?       // 油量 %
+    var fuelLiter: Double?      // 油量 L
+    var fuelRangeKm: Int?       // 油续航 km
+
+    var locked: Bool?           // 车门锁
+    var acOn: Bool?             // 空调开关
+    var acTemp: Int?            // 设定温度
+    var acWind: Int?            // 风量档位
+
+    var totalKm: Int?           // 总里程
+    var charging: Bool?         // 是否充电中
+    var chargeStatus: Int?      // 原始充电状态码
+
+    var lat: Double?
+    var lng: Double?
+    var address: String?
+
+    var lastSync: Date?
 }
 
-/// 车辆列表项，宽松解析用
-struct CarSummary: Identifiable {
-    let id = UUID()
+/// 车辆列表项
+struct CarSummary: Identifiable, Hashable {
+    var id: String { carId.isEmpty ? vin : carId }
+    var carId: String
     var vin: String
-    var nickname: String
+    var name: String
+    var series: String
+    var plate: String
+    var isNev: Bool
 
     init?(json: [String: Any]) {
-        let vin = (json["vin"] as? String)
-            ?? (json["VIN"] as? String)
-            ?? ""
-        guard !vin.isEmpty else { return nil }
+        let carId = JK.str(json, ["carId", "id"]) ?? ""
+        let vin = JK.str(json, ["vin", "VIN"]) ?? ""
+        guard !vin.isEmpty || !carId.isEmpty else { return nil }
+        self.carId = carId
         self.vin = vin
-        self.nickname = (json["nickName"] as? String)
-            ?? (json["nickname"] as? String)
-            ?? (json["carName"] as? String)
-            ?? "我的车辆"
+        self.name = JK.str(json, ["carName", "nickName", "nickname", "name"]) ?? "我的车辆"
+        self.series = JK.str(json, ["seriesName", "series"]) ?? ""
+        self.plate = JK.str(json, ["plate", "plateNumber", "carPlate"]) ?? ""
+        let nev = JK.str(json, ["isNev", "nev"]) ?? "0"
+        self.isNev = nev == "1" || nev.lowercased() == "true"
     }
 }

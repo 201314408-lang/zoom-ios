@@ -52,6 +52,19 @@ final class APIClient {
         return try await send(url: base.appendingPathComponent(path), method: "POST", body: data)
     }
 
+    /// 表单提交（原版 postForm，用于 user/cars、get-detail-by-vin 等接口）
+    func postForm(_ path: String, fields: [String: String]) async throws -> [String: Any] {
+        var comps = URLComponents()
+        comps.queryItems = fields.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let body = (comps.percentEncodedQuery ?? "").data(using: .utf8)
+        return try await send(
+            url: base.appendingPathComponent(path),
+            method: "POST",
+            body: body,
+            contentType: "application/x-www-form-urlencoded"
+        )
+    }
+
     /// 从响应中取 data 字段（外层结构为 {code, msg, data} 时生效；否则原样返回）
     static func payload(_ response: [String: Any]) -> [String: Any] {
         if let data = response["data"] as? [String: Any] { return data }
@@ -60,7 +73,7 @@ final class APIClient {
 
     // MARK: - 内部
 
-    private func send(url: URL, method: String, body: Data?) async throws -> [String: Any] {
+    private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8") async throws -> [String: Any] {
         let signTime = Signer.signTime()
         let nonce = Signer.nonce()
 
@@ -76,7 +89,7 @@ final class APIClient {
         request.setValue(nonce, forHTTPHeaderField: "X-Nonce")
         request.setValue(signTime, forHTTPHeaderField: "X-Sign-time")
         request.setValue(Signer.signature(signTime: signTime, nonce: nonce), forHTTPHeaderField: "X-Signature")
-        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = body
 

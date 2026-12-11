@@ -23,6 +23,7 @@ struct CarHomeView: View {
             .padding(.top, 60)
             .padding(.bottom, 120)
         }
+        .refreshable { await store.refreshState() }
         .sheet(isPresented: $showClimate) {
             ClimateView()
                 .presentationDetents([.medium, .large])
@@ -34,19 +35,19 @@ struct CarHomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("\(store.state.soc)%")
+                    Text(store.state.soc.map { "\($0)%" } ?? "—")
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("\(store.state.rangeKm) km")
+                    Text(store.state.rangeKm.map { "\($0) km" } ?? "续航未知")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text("\(Int(store.state.fuelLiter))L")
+                    Text(store.state.fuelLiter.map { String(format: "%.0fL", $0) } ?? (store.state.fuelPercent.map { "\($0)%" } ?? "—"))
                         .font(.system(size: 30, weight: .bold, design: .rounded))
                         .foregroundStyle(Theme.warm)
-                    Text("\(store.state.fuelRangeKm) km")
+                    Text(store.state.fuelRangeKm.map { "\($0) km" } ?? "续航未知")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
@@ -69,9 +70,9 @@ struct CarHomeView: View {
                 }
 
             HStack {
-                Text("云端控车 · 总里程 \(store.state.totalKm) km")
+                Text(store.state.totalKm.map { "云端控车 · 总里程 \($0) km" } ?? "云端控车")
                 Spacer()
-                Text("同步于 \(store.state.lastSync)")
+                Text(store.state.lastSync.map { "同步于 " + Self.timeText($0) } ?? "未同步")
             }
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
@@ -110,18 +111,24 @@ struct CarHomeView: View {
             row(icon: "square.grid.2x2", title: "控制", subtitle: "车窗 · 遮阳帘 · 寻车 · 全部车控")
             divider
             Button { showClimate = true } label: {
-                row(icon: "fan", title: "空调", subtitle: "车内 \(store.state.acTemp)° · \(store.state.acOn ? "运行中" : "已关闭")")
+                row(icon: "fan", title: "空调", subtitle: "车内 \(store.state.acTemp.map { "\($0)°" } ?? "—") · \(store.state.acOn == true ? "运行中" : (store.state.acOn == false ? "已关闭" : "未知"))")
             }
             .buttonStyle(.plain)
             divider
-            row(icon: "bolt", title: "充电", subtitle: "\(store.state.soc)% · 预约未同步")
+            row(icon: "bolt", title: "充电", subtitle: store.state.charging == true ? "充电中" : "未在充电")
             divider
             row(icon: "shield.lefthalf.filled", title: "哨兵", subtitle: "已关闭", trailing: .toggle)
             divider
-            row(icon: "location", title: "位置", subtitle: store.state.location)
+            row(icon: "location", title: "位置", subtitle: store.state.address ?? "暂未定位")
             divider
-            row(icon: "waveform.path.ecg", title: "车况", subtitle: "胎压 \(store.state.tirePressure) kPa · 无报警")
+            row(icon: "waveform.path.ecg", title: "车况", subtitle: store.state.totalKm.map { "里程 \($0) km" } ?? "暂无数据")
         }
+    }
+
+    private static func timeText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: date)
     }
 
     private var divider: some View {
