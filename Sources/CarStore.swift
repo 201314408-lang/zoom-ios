@@ -83,7 +83,7 @@ final class CarStore: ObservableObject {
         // 2b. iov 网关的车辆列表：carId 的真正来源
         //     GET https://m.iov.changan.com.cn/app-third/api/user/cars?token=<车控票>&type=0
         if aborted() { return }
-        var tokenForIov = mmsToken ?? APIClient.shared.token ?? ""
+        let tokenForIov = mmsToken ?? APIClient.shared.token ?? ""
         if !tokenForIov.isEmpty {
             await pause()
             if let listJSON = await step("iov·user/cars", {
@@ -229,7 +229,7 @@ final class CarStore: ObservableObject {
         log("探测", await APIClient.shared.probe("F iov·car/data·form", method: "POST",
             urlString: iov + "/app-third/api/car/data",
             form: ["carId": cars.first?.carId ?? "", "keys": "*", "token": t],
-            tokenHeader: t, bearer: login, iovHeaders: true))
+            bearer: login, tokenHeader: t, iovHeaders: true))
         log("探测", "结束")
     }
 
