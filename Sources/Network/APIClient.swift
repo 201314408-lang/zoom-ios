@@ -26,16 +26,13 @@ final class APIClient {
     /// access_token，登录后由 AuthService 写入
     var token: String?
 
-    /// 长期复用一个 session（iDroid 里每条请求都新建 session 反而会卡住），
-    /// 只有遇到网络错误才整个换掉
-    private var session: URLSession
-
-    /// 所有 URLSession 调用都丢到这个队列上执行。
-    /// iDroid 的 URLSession 会在调用线程上阻塞等待，落在主线程就会把界面整个冻住。
-    private let netQueue = DispatchQueue(label: "com.zoomclone.net", qos: .userInitiated, attributes: .concurrent)
+    /// 所有 URLSession 调用的专用串行队列。
+    /// iDroid 的 URLSession 会在调用线程上阻塞（连初始化都可能阻塞），
+    /// 放在主线程就会把整个界面冻住，所以 session 也只在队列线程上创建。
+    private let netQueue = DispatchQueue(label: "com.zoomclone.net", qos: .userInitiated)
+    private var cachedSession: URLSession?
 
     private init() {
-        session = APIClient.makeSession()
         token = UserDefaults.standard.string(forKey: "access_token")
     }
 
@@ -51,8 +48,18 @@ final class APIClient {
 
     /// 连接池状态坏了（-1009 之类）就整体重建，下一条请求走全新连接
     private func resetSession() {
-        session.invalidateAndCancel()
-        session = APIClient.makeSession()
+        netQueue.async {
+            self.cachedSession?.invalidateAndCancel()
+            self.cachedSession = nil
+        }
+    }
+
+    /// 只允许在 netQueue 上调用
+    private func sessionOnQueue() -> URLSession {
+        if let cachedSession { return cachedSession }
+        let made = APIClient.makeSession()
+        cachedSession = made
+        return made
     }
 
     // MARK: - 对外
@@ -143,7 +150,7 @@ final class APIClient {
         // iDroid 里 URLSession 会阻塞调用线程，主线程发请求必冻界面
         let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
             self.netQueue.async {
-                let task = self.session.dataTask(with: request) { data, response, error in
+                let task = self.sessionOnQueue().dataTask(with: request) { data, response, error in
                     if let error { cont.resume(throwing: error); return }
                     guard let data, let response else {
                         cont.resume(throwing: APIError.decode("无响应"))

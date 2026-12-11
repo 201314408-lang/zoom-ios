@@ -11,6 +11,12 @@ struct LoginView: View {
     @State private var errorText: String?
     @State private var countdown = 0
     @State private var timer: Timer?
+    @State private var elapsedTimer: Timer?
+    @State private var probeText: String?
+    @State private var probed = false
+
+    /// 用来确认手机上跑的到底是哪一版
+    private let buildTag = "netq1"
 
     var body: some View {
         ZStack {
@@ -20,7 +26,7 @@ struct LoginView: View {
                 Text("Zoom")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("登录你的车辆账号")
+                Text("登录你的车辆账号 · build \(buildTag)")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
 
@@ -60,7 +66,7 @@ struct LoginView: View {
                 .disabled(isLoggingIn || code.count != 6)
 
                 if isSending {
-                    Text("已等待 \(elapsed)s —— 数字不走就是界面被冻住了")
+                    Text("已等待 \(elapsed)s")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -71,42 +77,61 @@ struct LoginView: View {
                         .foregroundStyle(.red.opacity(0.9))
                 }
 
+                if let probeText {
+                    Text(probeText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    probe()
+                } label: {
+                    Text("网络自检")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+
                 Spacer()
             }
             .padding(.horizontal, 24)
             .padding(.top, 80)
         }
-        .onDisappear { timer?.invalidate() }
+        .onAppear {
+            if !probed {
+                probed = true
+                probe()
+            }
+        }
+        .onDisappear {
+            timer?.invalidate()
+            elapsedTimer?.invalidate()
+        }
     }
+
+    // MARK: - 发验证码
 
     private func sendCode() {
         isSending = true
         errorText = nil
         elapsed = 0
+        startElapsed()
+
+        // 看门狗用 GCD，不依赖 Swift 并发：主线程还活着就一定会触发
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            guard isSending else { return }
+            stopElapsed()
+            isSending = false
+            errorText = "12 秒没有任何回调（请求或并发没回来）"
+        }
+
         Task {
-            let ticker = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    if Task.isCancelled { return }
-                    await MainActor.run { if isSending { elapsed += 1 } }
-                }
-            }
-            defer { ticker.cancel() }
-            // 兜底看门狗：iDroid 里 URLSession 的超时不一定生效，界面不能被卡死
-            let watchdog = Task {
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    if isSending {
-                        isSending = false
-                        errorText = "发送超时：12 秒没有任何响应"
-                    }
-                }
-            }
-            defer { watchdog.cancel() }
             do {
                 try await AuthService.sendCode(mobile: mobile)
                 await MainActor.run {
+                    stopElapsed()
                     isSending = false
                     countdown = 60
                     startTimer()
@@ -114,6 +139,7 @@ struct LoginView: View {
             } catch {
                 let detail = await NetDiag.describe(error)
                 await MainActor.run {
+                    stopElapsed()
                     isSending = false
                     errorText = detail
                 }
@@ -124,18 +150,14 @@ struct LoginView: View {
     private func login() {
         isLoggingIn = true
         errorText = nil
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+            guard isLoggingIn else { return }
+            isLoggingIn = false
+            errorText = "12 秒没有任何回调（请求或并发没回来）"
+        }
+
         Task {
-            let watchdog = Task {
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    if isLoggingIn {
-                        isLoggingIn = false
-                        errorText = "登录超时：12 秒没有任何响应"
-                    }
-                }
-            }
-            defer { watchdog.cancel() }
             do {
                 let token = try await AuthService.login(mobile: mobile, code: code)
                 await MainActor.run {
@@ -152,12 +174,62 @@ struct LoginView: View {
         }
     }
 
+    // MARK: - 计时
+
+    private func startElapsed() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            elapsed += 1
+        }
+    }
+
+    private func stopElapsed() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+    }
+
     private func startTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
-            Task { @MainActor in
-                if countdown > 0 { countdown -= 1 } else { t.invalidate() }
+            if countdown > 0 { countdown -= 1 } else { t.invalidate() }
+        }
+    }
+
+    // MARK: - 自检（纯 GCD，绕开 Swift 并发）
+
+    private func probe() {
+        probeText = "自检中…"
+        probeOne("https://www.apple.com/library/test/success.html") { apple in
+            probeOne("https://appapi.changan-mazda.com.cn/") { gateway in
+                probeText = "自检：苹果 \(apple) · 网关 \(gateway)"
             }
+        }
+    }
+
+    private func probeOne(_ urlString: String, done: @escaping (String) -> Void) {
+        guard let url = URL(string: urlString) else { done("URL无效"); return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 8
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.waitsForConnectivity = false
+        let session = URLSession(configuration: config)
+
+        DispatchQueue.global(qos: .utility).async {
+            let task = session.dataTask(with: request) { _, response, error in
+                let result: String
+                if let http = response as? HTTPURLResponse {
+                    result = "\(http.statusCode)"
+                } else if let error {
+                    result = "err\((error as NSError).code)"
+                } else {
+                    result = "无响应"
+                }
+                DispatchQueue.main.async { done(result) }
+            }
+            task.resume()
         }
     }
 }

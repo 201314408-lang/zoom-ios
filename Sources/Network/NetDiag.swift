@@ -27,13 +27,8 @@ enum NetDiag {
 
     /// 返回形如「苹果 200，网关 500」，都用 HEAD 请求，不下载正文
     private static func probe() async -> String {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.waitsForConnectivity = false
-        let session = URLSession(configuration: config)
-
-        async let apple = status(session, "https://www.apple.com/library/test/success.html")
-        async let gateway = status(session, "https://appapi.changan-mazda.com.cn/")
+        async let apple = status("https://www.apple.com/library/test/success.html")
+        async let gateway = status("https://appapi.changan-mazda.com.cn/")
         let appleResult = await apple
         let gatewayResult = await gateway
         return "自检 苹果 \(appleResult)，网关 \(gatewayResult)"
@@ -41,12 +36,17 @@ enum NetDiag {
 
     private static let queue = DispatchQueue(label: "com.zoomclone.diag", qos: .utility, attributes: .concurrent)
 
-    private static func status(_ session: URLSession, _ urlString: String) async -> String {
+    private static func status(_ urlString: String) async -> String {
         guard let url = URL(string: urlString) else { return "URL无效" }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
+        request.timeoutInterval = 8
         return await withCheckedContinuation { cont in
             queue.async {
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 8
+                config.waitsForConnectivity = false
+                let session = URLSession(configuration: config)
                 let task = session.dataTask(with: request) { _, response, error in
                     if let http = response as? HTTPURLResponse {
                         cont.resume(returning: "\(http.statusCode)")
