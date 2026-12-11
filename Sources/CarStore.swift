@@ -192,6 +192,43 @@ final class CarStore: ObservableObject {
         }
     }
 
+    /// 调试用：iov 车辆列表参数/令牌的各种组合，看哪种能返回车辆
+    func probeCarsParams() async {
+        let mms = mmsToken ?? ""
+        let login = APIClient.shared.token ?? ""
+        let vin = cars.first?.vin ?? "LVRHDCEMXSN014650"
+        let iov = "https://m.iov.changan.com.cn"
+        let path = iov + "/app-third/api/user/cars"
+
+        log("参数探测", "开始 · 车控票\(mms.isEmpty ? "空" : "有") · 登录token\(login.isEmpty ? "空" : "有") · vin \(vin)")
+
+        log("参数探测", await APIClient.shared.probe("H type=1", method: "GET",
+            urlString: path + "?token=" + mms + "&type=1", tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("I 无type", method: "GET",
+            urlString: path + "?token=" + mms, tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("J type=2", method: "GET",
+            urlString: path + "?token=" + mms + "&type=2", tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("K 登录token type=0", method: "GET",
+            urlString: path + "?token=" + login + "&type=0", tokenHeader: login, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("L car/data carId=vin", method: "POST",
+            urlString: iov + "/app-third/api/car/data",
+            form: ["carId": vin, "keys": "*", "token": mms], tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("M car/data carId=vin GET", method: "GET",
+            urlString: iov + "/app-third/api/car/data?carId=" + vin + "&keys=*&token=" + mms,
+            tokenHeader: mms, iovHeaders: true))
+        log("参数探测", "结束")
+    }
+
     /// 调试用：把几个可能的 carId 来源逐个打一遍，一行一条结果
     func probeCarIdSources() async {
         let mms = mmsToken

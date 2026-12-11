@@ -85,6 +85,17 @@ struct DebugView: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            Task { await store.probeCarsParams() }
+                        } label: {
+                            Text("探测 user/cars 参数（H~M）")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(RoundedRectangle(cornerRadius: 14).fill(Theme.accent.opacity(0.2)))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             let text = (store.stepLog + ["", "—— 原始响应 ——"]
                                         + store.dumps.flatMap { ["【\($0.title)】", $0.text, ""] })
                                 .joined(separator: "\n")

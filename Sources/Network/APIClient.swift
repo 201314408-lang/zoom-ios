@@ -279,8 +279,12 @@ final class APIClient {
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let biz = json?["code"].map { "\($0)" } ?? "-"
             let msg = (json?["message"] as? String) ?? (json?["msg"] as? String) ?? ""
+            var extra = ""
+            if let arr = json?["data"] as? [Any] { extra = " · data \(arr.count)" }
+            else if let d = json?["data"] as? [String: Any] { extra = " · data键 \(d.keys.count)" }
+            else if json?["data"] is String { extra = " · data字符串" }
             let preview = msg.isEmpty ? (String(data: data.prefix(50), encoding: .utf8) ?? "") : msg
-            return "\(label) → HTTP \(code) · code \(biz) · \(preview.prefix(48))"
+            return "\(label) → HTTP \(code) · code \(biz)\(extra) · \(preview.prefix(44))"
         } catch {
             return "\(label) → err \(((error as NSError).code))"
         }
