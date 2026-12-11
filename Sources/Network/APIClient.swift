@@ -212,15 +212,11 @@ final class APIClient {
     private func iovSendOnce(url: URL, body: Data?, contentType: String?, token: String) async throws -> [String: Any] {
         var request = URLRequest(url: url)
         request.httpMethod = body == nil ? "GET" : "POST"
+        // 反编译结果（R3/b.smali + k3/e.smali）：app 对 iov 网关只加 vcs-app-id 一个头，
+        // token 走 query/form 参数由拦截器追加，不再自己塞一堆 vcs-* 头。
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
         request.setValue("chang-ma", forHTTPHeaderField: "vcs-app-id")
-        request.setValue("7da65c5b1c9f4951911989697ea89316", forHTTPHeaderField: "x-vcs-app-id")
-        request.setValue("mazda", forHTTPHeaderField: "app-code")
-        request.setValue("\(Int(Date().timeIntervalSince1970 * 1000))", forHTTPHeaderField: "X-VCS-Timestamp")
-        request.setValue("", forHTTPHeaderField: "X-VCS-User-Token")
-        request.setValue("", forHTTPHeaderField: "X-REQUEST-TENANTID")
-        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "token") }
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         request.httpBody = body
 
