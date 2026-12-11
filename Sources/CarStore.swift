@@ -85,6 +85,36 @@ final class CarStore: ObservableObject {
             }
         }
 
+        // 2a. iov 车详：carId 最稳的来源
+        //     GET https://m.iov.changan.com.cn/app-third/api/v2/car/get-detail-by-vin?token=<车控票>&vin=<vin>&type=5
+        //     （探测 Q 实测 code 0，data 里 42 个键）
+        if aborted() { return }
+        let detailTicket = mmsToken ?? APIClient.shared.token ?? ""
+        if let v = vin, !detailTicket.isEmpty, cars.first?.carId.isEmpty != false {
+            await pause()
+            if let detailJSON = await step("iov·detail-by-vin", {
+                try await APIClient.shared.iovGet("/app-third/api/v2/car/get-detail-by-vin",
+                                                   query: ["token": detailTicket, "vin": v, "type": "5"])
+            }) {
+                if !dumps.contains(where: { $0.title == "iov·detail-by-vin" }) {
+                    dumps.append(DumpEntry(title: "iov·detail-by-vin", text: JK.pretty(detailJSON)))
+                }
+                let d = JK.payload(detailJSON)
+                if let carId = JK.str(d, ["carId", "id", "car_id"]), !carId.isEmpty {
+                    if var car = cars.first {
+                        car.carId = carId
+                        cars = [car]
+                    } else if let car = CarSummary(json: ["carId": carId, "vin": v]) {
+                        cars = [car]
+                    }
+                    log("carId", carId)
+                } else {
+                    let keys = d.keys.sorted().prefix(12).joined(separator: ",")
+                    log("carId", "车详没给 carId · 键：\(keys)")
+                }
+            }
+        }
+
         // 2b. iov 网关的车辆列表：carId 的真正来源
         //     GET https://m.iov.changan.com.cn/app-third/api/user/cars?token=<车控票>&type=0
         if aborted() { return }
