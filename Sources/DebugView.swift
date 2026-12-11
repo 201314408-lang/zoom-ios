@@ -12,6 +12,12 @@ struct DebugView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        if let currentStep = store.currentStep {
+                            Text("进行中：\(currentStep)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+
                         section("调用步骤") {
                             if store.stepLog.isEmpty {
                                 Text("暂无记录").font(.system(size: 12)).foregroundStyle(.secondary)

@@ -83,6 +83,26 @@ enum JK {
         return []
     }
 
+    /// 找出「一批带 vin 的字典」，用于 current/user 里的 vehicleUserRelations
+    static func listWithVin(in any: Any, depth: Int = 0) -> [[String: Any]] {
+        guard depth < 8 else { return [] }
+        if let list = any as? [[String: Any]] {
+            let hits = list.filter { $0["vin"] != nil }
+            if !hits.isEmpty { return hits }
+            for item in list {
+                let found = listWithVin(in: item, depth: depth + 1)
+                if !found.isEmpty { return found }
+            }
+        }
+        if let dict = any as? [String: Any] {
+            for value in dict.values {
+                let found = listWithVin(in: value, depth: depth + 1)
+                if !found.isEmpty { return found }
+            }
+        }
+        return []
+    }
+
     /// 打印成可读 JSON，供调试页展示
     static func pretty(_ any: Any, limit: Int = 6000) -> String {
         guard JSONSerialization.isValidJSONObject(any),

@@ -10,6 +10,8 @@ final class CarStore: ObservableObject {
 
     /// 每一步调用的结果摘要，调试页展示
     @Published var stepLog: [String] = []
+    /// 正在进行的步骤，避免调试页看起来「只有一个接口」
+    @Published var currentStep: String?
     /// 每个接口的原始响应，调试页展示
     @Published var dumps: [DumpEntry] = []
 
@@ -25,76 +27,86 @@ final class CarStore: ObservableObject {
 
     // MARK: - 完整链路
 
-    /// 登录后跑一遍：当前用户 → 绑定车辆 → 车控票 → 车辆列表 → 车详 → 车况
+    /// 登录后跑一遍：当前用户（含车辆）→ 车控票 → 车详拿 carId → 车况
+    /// 原版的 user/cars 接口经常回「排队中」，这里不再强依赖它
     func bootstrap() async {
         isLoading = true
         errorText = nil
         resetDiagnostics()
         defer { isLoading = false }
 
-        // 1. 当前用户（失败不阻断，仅记录）
-        await step("current/user") {
-            try await APIClient.shared.get("/api-auth/oauth/current/user")
-        }
-
-        await pause()
-
-        // 2. 社区绑定车辆，用来先拿到 vin
-        var vin = ""
-        if let member = await step("memberVehicle", { try await APIClient.shared.get("/api-user/carManager/memberVehicle") }) {
-            vin = JK.carDicts(in: member).first.flatMap { JK.str($0, ["vin", "VIN"]) } ?? ""
-        }
-
-        await pause()
-
-        // 3. 车控票
-        if vin.isEmpty { vin = cars.first?.vin ?? "" }
-        if !vin.isEmpty, let ticket = await step("mmsToken", { try await APIClient.shared.post("/api-auth/oauth/user/mmsToken", body: ["vin": vin]) }) {
-            let d = JK.payload(ticket)
-            mmsToken = JK.str(d, ["token", "access_token", "accessToken"])
-            log("车控票", mmsToken == nil ? "未返回" : "已获取")
-        } else {
-            log("车控票", "跳过（缺少 VIN）")
-        }
-
-        let ticket = mmsToken ?? APIClient.shared.token ?? ""
-
-        await pause()
-
-        // 4. 车辆列表：原版是 POST 表单 {token, type:"0"}
-        guard let listJSON = await step("user/cars", {
-            try await APIClient.shared.postForm("/app-third/api/user/cars", fields: ["token": ticket, "type": "0"])
-        }) else {
-            errorText = errorText ?? "车辆列表获取失败"
+        // 1. 当前用户：data.vehicleUserRelations 里就有 vin / 车牌 / 车系
+        guard let user = await step("current/user", { try await APIClient.shared.get("/api-auth/oauth/current/user") }) else {
+            errorText = errorText ?? "用户信息获取失败"
             return
         }
 
-        let dicts = JK.carDicts(in: listJSON)
-        cars = dicts.compactMap { CarSummary(json: $0) }
-        log("车辆列表", "\(cars.count) 台")
-        guard let car = cars.first else {
-            errorText = "账号下没有车辆"
+        let relations = JK.listWithVin(in: user)
+        let picked = relations.first { ($0["isDefault"] as? Bool) == true } ?? relations.first
+        guard let picked, let vin = JK.str(picked, ["vin"]) else {
+            errorText = "账号下没找到车辆"
             return
         }
-        if vin.isEmpty { vin = car.vin }
+        if let car = CarSummary(json: picked) { cars = [car] }
+        log("车辆", JK.str(picked, ["licensePlateNumber", "plate", "series"]) ?? vin)
 
         await pause()
 
-        // 5. 车详：补 carId 等信息
-        _ = await step("detail-by-vin", {
+        // 2. 车控票：body 只有 {vin}
+        var ticket = APIClient.shared.token ?? ""
+        if let resp = await step("mmsToken", { try await APIClient.shared.post("/api-auth/oauth/user/mmsToken", body: ["vin": vin]) }) {
+            if let t = JK.str(JK.payload(resp), ["access_token", "accessToken", "token"]) {
+                mmsToken = t
+                ticket = t
+                log("车控票", "已获取")
+            } else {
+                log("车控票", "未返回，沿用登录 token")
+            }
+        }
+
+        await pause()
+
+        // 3. 车详：拿 carId（表单 token/vin/type=5）
+        if let detail = await step("detail-by-vin", {
             try await APIClient.shared.postForm(
                 "/app-third/api/v2/car/get-detail-by-vin",
                 fields: ["token": ticket, "vin": vin, "type": "5"]
             )
-        })
+        }) {
+            let d = JK.payload(detail)
+            if let carId = JK.str(d, ["carId"]), var car = cars.first {
+                car.carId = carId
+                cars = [car]
+                log("carId", carId)
+            }
+        }
 
-        // 6. 车况
+        // 3b. 车详没给 carId 时，退回 user/cars 再试一次
+        if cars.first?.carId.isEmpty != false {
+            await pause()
+            if let listJSON = await step("user/cars", {
+                try await APIClient.shared.postForm("/app-third/api/user/cars", fields: ["token": ticket, "type": "0"])
+            }) {
+                let dicts = JK.carDicts(in: listJSON)
+                let parsed = dicts.compactMap { CarSummary(json: $0) }
+                if !parsed.isEmpty {
+                    cars = parsed
+                    log("车辆列表", "\(parsed.count) 台")
+                }
+            }
+        }
+
+        // 4. 车况
         await refreshState()
     }
 
     /// 只刷车况（/app-third/api/car/data），定时器与下拉刷新都走这里
     func refreshState() async {
         guard let car = cars.first else { return }
+        guard !car.carId.isEmpty else {
+            errorText = "缺少 carId，无法拉取车况"
+            return
+        }
         let ticket = mmsToken ?? APIClient.shared.token ?? ""
 
         do {
@@ -104,7 +116,7 @@ final class CarStore: ObservableObject {
                     "carId": car.carId,
                     "token": ticket,
                     "keys": "*",
-                    "isNev": car.isNev ? "1" : "0"
+                    "isNev": "0"
                 ]
             )
             if !dumps.contains(where: { $0.title == "car/data" }) {
@@ -201,6 +213,8 @@ final class CarStore: ObservableObject {
     // MARK: - 诊断
 
     private func step(_ title: String, _ work: () async throws -> [String: Any]) async -> [String: Any]? {
+        currentStep = title
+        defer { currentStep = nil }
         do {
             let json = try await work()
             dumps.append(DumpEntry(title: title, text: JK.pretty(json)))
@@ -219,6 +233,7 @@ final class CarStore: ObservableObject {
     }
 
     private func resetDiagnostics() {
+        currentStep = nil
         stepLog.removeAll()
         dumps.removeAll()
         mmsToken = nil
