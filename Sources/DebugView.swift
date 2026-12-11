@@ -84,6 +84,32 @@ struct DebugView: View {
                         }
                         .buttonStyle(.plain)
 
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("手动 carId（列表一直空时填）")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                TextField("carId", text: $store.manualCarId)
+                                    .font(.system(size: 13, design: .monospaced))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .padding(10)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.background))
+                                Button("应用") {
+                                    Task { await store.applyManualCarId() }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .frame(height: 38)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(0.2)))
+                                .foregroundStyle(Theme.accent)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.card))
+
                         Button {
                             Task { await store.probeCarsParams() }
                         } label: {

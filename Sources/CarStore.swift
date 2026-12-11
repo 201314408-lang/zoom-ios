@@ -16,6 +16,8 @@ final class CarStore: ObservableObject {
     @Published var dumps: [DumpEntry] = []
     /// 上一次运行落盘的 trace，App 被回收后调试页仍能看到
     @Published var lastRunLog: [String] = []
+    /// 手动指定的 carId（列表接口一直返回空时用来兜底，写进 UserDefaults）
+    @Published var manualCarId: String = UserDefaults.standard.string(forKey: "manual_car_id") ?? ""
 
     init() { loadLastTrace() }
 
@@ -83,6 +85,12 @@ final class CarStore: ObservableObject {
         // 2b. iov 网关的车辆列表：carId 的真正来源
         //     GET https://m.iov.changan.com.cn/app-third/api/user/cars?token=<车控票>&type=0
         if aborted() { return }
+        let manual = manualCarId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty, var car = cars.first {
+            car.carId = manual
+            cars = [car]
+            log("carId", "手动指定 \(manual)")
+        }
         let tokenForIov = mmsToken ?? APIClient.shared.token ?? ""
         for attempt in 0..<2 {
             if cars.first?.carId.isEmpty == false { break }
@@ -192,6 +200,22 @@ final class CarStore: ObservableObject {
         }
     }
 
+    /// 手动填的 carId 优先用（列表接口返回空时的兜底）
+    func applyManualCarId() async {
+        let trimmed = manualCarId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        UserDefaults.standard.set(trimmed, forKey: "manual_car_id")
+        if var car = cars.first {
+            car.carId = trimmed
+            cars = [car]
+        } else {
+            let vin = state.vin.isEmpty ? "" : state.vin
+            if let car = CarSummary(json: ["carId": trimmed, "vin": vin]) { cars = [car] }
+        }
+        log("carId", "手动指定 \(trimmed)")
+        await refreshState()
+    }
+
     /// iov 的车辆列表：正规结构是 {data: {carList: [...]}}，
     /// 也兼容 data 本身就是数组 / list / records / cars 这几种写法。
     private func parseIovCars(_ json: [String: Any]) -> [[String: Any]] {
@@ -254,6 +278,26 @@ final class CarStore: ObservableObject {
 
         log("参数探测", await APIClient.shared.probe("O 带vin参数", method: "GET",
             urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&vin=" + vin,
+            tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("P iov detail-by-vin POST", method: "POST",
+            urlString: iov + "/app-third/api/v2/car/get-detail-by-vin",
+            form: ["token": mms, "vin": vin, "type": "5"], tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("Q iov detail-by-vin GET", method: "GET",
+            urlString: iov + "/app-third/api/v2/car/get-detail-by-vin?token=" + mms + "&vin=" + vin + "&type=5",
+            tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("R 分页参数", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&pageNum=1&pageSize=20",
+            tokenHeader: mms, iovHeaders: true))
+        await gsleep(2)
+
+        log("参数探测", await APIClient.shared.probe("S isNev=1", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + mms + "&type=0&isNev=1",
             tokenHeader: mms, iovHeaders: true))
         log("参数探测", "结束")
     }
