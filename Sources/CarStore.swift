@@ -203,7 +203,7 @@ final class CarStore: ObservableObject {
         stopAutoRefresh()
         autoTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 30 * 1_000_000_000)
+                await gsleep(30)
                 guard let self else { return }
                 if Task.isCancelled { return }
                 await self.refreshState()
@@ -272,7 +272,7 @@ final class CarStore: ObservableObject {
 
     /// 网关同一账号同时只放行一个请求，链路里每步之间留点间隔，减少撞「排队中」
     private func pause() async {
-        try? await Task.sleep(nanoseconds: 800_000_000)
+        await gsleep(0.8)
     }
 
     private func clamp(_ v: Int, _ low: Int, _ high: Int) -> Int {

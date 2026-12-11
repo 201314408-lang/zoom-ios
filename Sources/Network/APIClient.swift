@@ -17,49 +17,37 @@ enum APIError: LocalizedError {
     }
 }
 
+/// iDroid 里 Swift 并发的 `Task.sleep` 不会恢复（等待直接挂死），
+/// 所有延时一律走 GCD —— 这是这一轮所有「卡住」的根因。
+func gsleep(_ seconds: Double) async {
+    guard seconds > 0 else { return }
+    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
+            cont.resume()
+        }
+    }
+}
+
 /// 车控网关客户端。所有请求自动带签名头。
 final class APIClient {
     static let shared = APIClient()
 
     private let base = URL(string: "https://appapi.changan-mazda.com.cn")!
 
+    /// 一个长期复用的 session（iDroid 里每条请求都新建 session 反而会卡住）
+    private let session: URLSession
+
     /// access_token，登录后由 AuthService 写入
     var token: String?
 
-    /// 所有 URLSession 调用的专用串行队列。
-    /// iDroid 的 URLSession 会在调用线程上阻塞（连初始化都可能阻塞），
-    /// 放在主线程就会把整个界面冻住，所以 session 也只在队列线程上创建。
-    private let netQueue = DispatchQueue(label: "com.zoomclone.net", qos: .userInitiated)
-    private var cachedSession: URLSession?
-
     private init() {
-        token = UserDefaults.standard.string(forKey: "access_token")
-    }
-
-    private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 20
         config.waitsForConnectivity = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpMaximumConnectionsPerHost = 2
-        return URLSession(configuration: config)
-    }
-
-    /// 连接池状态坏了（-1009 之类）就整体重建，下一条请求走全新连接
-    private func resetSession() {
-        netQueue.async {
-            self.cachedSession?.invalidateAndCancel()
-            self.cachedSession = nil
-        }
-    }
-
-    /// 只允许在 netQueue 上调用
-    private func sessionOnQueue() -> URLSession {
-        if let cachedSession { return cachedSession }
-        let made = APIClient.makeSession()
-        cachedSession = made
-        return made
+        session = URLSession(configuration: config)
+        token = UserDefaults.standard.string(forKey: "access_token")
     }
 
     // MARK: - 对外
@@ -98,10 +86,9 @@ final class APIClient {
 
     // MARK: - 内部
 
-    /// 网关对「同一账号同时只有一个请求」有排队约束，撞上就返回
-    /// HTTP 500 + 「目前您的请求排队中」。这类是瞬时的，等一会儿重试即可。
-    /// 另外 iDroid 里偶发 URLError -1009（明明苹果都通），多半是上一条连接留下的池状态坏了，
-    /// 换一个全新的 session 重发往往就好了，所以这里也对 URLError 重试。
+    /// 网关对「同一账号同时只有一个请求」有排队约束，撞上返回 HTTP 500 +「排队中」；
+    /// iDroid 里偶发 URLError -1009（苹果都通），重发通常就好。
+    /// 重试之间的等待必须用 gsleep —— Task.sleep 在这种环境里不恢复。
     private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8") async throws -> [String: Any] {
         var queueRetries = 3
         var netRetries = 3
@@ -110,12 +97,10 @@ final class APIClient {
                 return try await sendOnce(url: url, method: method, body: body, contentType: contentType)
             } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && queueRetries > 0 {
                 queueRetries -= 1
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                await gsleep(3)
             } catch is URLError where netRetries > 0 {
                 netRetries -= 1
-                // 换掉整个 session 再发，绕开坏掉的连接池
-                resetSession()
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                await gsleep(0.6)
             }
         }
     }
@@ -142,25 +127,9 @@ final class APIClient {
         request.setValue(Signer.signature(signTime: signTime, nonce: nonce), forHTTPHeaderField: "X-Signature")
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 8
         request.httpBody = body
 
-        // 用老的 dataTask + completion 版本，并且放到 netQueue 上发：
-        // iDroid 里 URLSession 会阻塞调用线程，主线程发请求必冻界面
-        let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
-            self.netQueue.async {
-                let task = self.sessionOnQueue().dataTask(with: request) { data, response, error in
-                    if let error { cont.resume(throwing: error); return }
-                    guard let data, let response else {
-                        cont.resume(throwing: APIError.decode("无响应"))
-                        return
-                    }
-                    cont.resume(returning: (data, response))
-                }
-                task.resume()
-            }
-        }
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.decode("无响应") }
 
         // 先解析服务端返回体：网关连业务错误也常用 HTTP 500 承载，真实原因在 message 里
