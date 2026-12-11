@@ -80,6 +80,39 @@ final class CarStore: ObservableObject {
             }
         }
 
+        // 2b. iov 网关的车辆列表：carId 的真正来源
+        //     GET https://m.iov.changan.com.cn/app-third/api/user/cars?token=<车控票>&type=0
+        if aborted() { return }
+        var tokenForIov = mmsToken ?? APIClient.shared.token ?? ""
+        if !tokenForIov.isEmpty {
+            await pause()
+            if let listJSON = await step("iov·user/cars", {
+                try await APIClient.shared.iovGet("/app-third/api/user/cars",
+                                                   query: ["token": tokenForIov, "type": "0"],
+                                                   token: tokenForIov)
+            }) {
+                if !dumps.contains(where: { $0.title == "iov·user/cars" }) {
+                    dumps.append(DumpEntry(title: "iov·user/cars", text: JK.pretty(listJSON)))
+                }
+                let dicts = JK.carDicts(in: listJSON)
+                let parsed = dicts.compactMap { CarSummary(json: $0) }
+                if !parsed.isEmpty {
+                    let preferred = dicts.first(where: { isDefaultCar($0) }).flatMap { CarSummary(json: $0) }
+                        ?? parsed.first(where: { $0.vin == vin }) ?? parsed.first
+                    if let preferred {
+                        cars = [preferred] + parsed.filter { $0.carId != preferred.carId }
+                    } else {
+                        cars = parsed
+                    }
+                    let hasCarId = cars.first?.carId.isEmpty == false
+                    log("iov 车辆", "\(parsed.count) 台 · carId " + (hasCarId ? cars.first!.carId : "无"))
+                } else {
+                    let keys = JK.payload(listJSON).keys.sorted().prefix(10).joined(separator: ",")
+                    log("iov 车辆", "解析为空 · 键：\(keys)")
+                }
+            }
+        }
+
         // 3. 车辆列表：carId 的主要来源（原版就是 form token=车控票, type=0）
         if aborted() { return }
         var tokensToTry = [mmsToken, APIClient.shared.token].compactMap { $0 }.filter { !$0.isEmpty }
@@ -183,9 +216,14 @@ final class CarStore: ObservableObject {
             urlString: base + "/api-user/carManager/memberVehicle"))
         await gsleep(2.5)
 
-        log("探测", await APIClient.shared.probe("E iov·user/cars·form", method: "POST",
+        log("探测", await APIClient.shared.probe("E iov·user/cars·GET", method: "GET",
+            urlString: iov + "/app-third/api/user/cars?token=" + t + "&type=0",
+            tokenHeader: t, iovHeaders: true))
+        await gsleep(2.5)
+
+        log("探测", await APIClient.shared.probe("G iov·user/cars·POST", method: "POST",
             urlString: iov + "/app-third/api/user/cars", form: ["token": t, "type": "0"],
-            tokenHeader: t, bearer: login, iovHeaders: true))
+            tokenHeader: t, iovHeaders: true))
         await gsleep(2.5)
 
         log("探测", await APIClient.shared.probe("F iov·car/data·form", method: "POST",
@@ -221,25 +259,33 @@ final class CarStore: ObservableObject {
         let ticket = mmsToken ?? APIClient.shared.token ?? ""
 
         do {
-            // 接口指南（EZ-60 实测）：car/data 是 POST 表单 carId + keys=* + token；
-            // 拿不到再退回 GET 带 query，兼容老写法。
+            // 接口指南（EZ-60 实测）：car/data 在 iov 网关上是 POST 表单 carId + keys=* + token。
+            // 依次退：iov POST → appapi POST → appapi GET。
             var json: [String: Any]
             do {
-                json = try await APIClient.shared.postForm("/app-third/api/car/data", fields: [
+                json = try await APIClient.shared.iovPostForm("/app-third/api/car/data", fields: [
                     "carId": car.carId,
                     "keys": "*",
                     "token": ticket
-                ])
+                ], token: ticket)
             } catch {
-                json = try await APIClient.shared.get(
-                    "/app-third/api/car/data",
-                    query: [
+                do {
+                    json = try await APIClient.shared.postForm("/app-third/api/car/data", fields: [
                         "carId": car.carId,
-                        "token": ticket,
                         "keys": "*",
-                        "isNev": "0"
-                    ]
-                )
+                        "token": ticket
+                    ])
+                } catch {
+                    json = try await APIClient.shared.get(
+                        "/app-third/api/car/data",
+                        query: [
+                            "carId": car.carId,
+                            "token": ticket,
+                            "keys": "*",
+                            "isNev": "0"
+                        ]
+                    )
+                }
             }
             if !dumps.contains(where: { $0.title == "car/data" }) {
                 dumps.append(DumpEntry(title: "car/data", text: JK.pretty(json)))

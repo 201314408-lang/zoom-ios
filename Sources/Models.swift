@@ -59,7 +59,7 @@ struct CarSummary: Identifiable, Hashable {
     var isNev: Bool
 
     init?(json: [String: Any]) {
-        let carId = JK.str(json, ["carId", "id"]) ?? ""
+        let carId = JK.str(json, ["carId", "id", "car_id", "vehicleId"]) ?? ""
         let vin = JK.str(json, ["vin", "VIN"]) ?? ""
         guard !vin.isEmpty || !carId.isEmpty else { return nil }
         self.carId = carId

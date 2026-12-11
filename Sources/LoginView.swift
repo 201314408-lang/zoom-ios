@@ -16,7 +16,7 @@ struct LoginView: View {
     @State private var probed = false
 
     /// 用来确认手机上跑的到底是哪一版
-    private let buildTag = "netq2"
+    private let buildTag = "netq3"
 
     var body: some View {
         ZStack {

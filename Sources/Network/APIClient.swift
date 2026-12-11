@@ -153,6 +153,76 @@ final class APIClient {
         return json
     }
 
+    // MARK: - iov 网关（车控 / 车况 / 车辆列表走这里，头按 EZ-60 接口指南）
+
+    private let iovBase = "https://m.iov.changan.com.cn"
+
+    func iovGet(_ path: String, query: [String: String], token: String) async throws -> [String: Any] {
+        var comps = URLComponents()
+        comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let urlString = iovBase + path + "?" + (comps.percentEncodedQuery ?? "")
+        guard let url = URL(string: urlString) else { throw APIError.decode("URL 非法") }
+        return try await iovSend(url: url, body: nil, contentType: nil, token: token)
+    }
+
+    func iovPostForm(_ path: String, fields: [String: String], token: String) async throws -> [String: Any] {
+        var comps = URLComponents()
+        comps.queryItems = fields.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = URL(string: iovBase + path) else { throw APIError.decode("URL 非法") }
+        return try await iovSend(url: url,
+                                 body: (comps.percentEncodedQuery ?? "").data(using: .utf8),
+                                 contentType: "application/x-www-form-urlencoded; charset=utf-8",
+                                 token: token)
+    }
+
+    private func iovSend(url: URL, body: Data?, contentType: String?, token: String) async throws -> [String: Any] {
+        var queueRetries = 3
+        var netRetries = 3
+        while true {
+            do {
+                return try await iovSendOnce(url: url, body: body, contentType: contentType, token: token)
+            } catch let APIError.http(code, detail) where isQueued(code: code, detail: detail) && queueRetries > 0 {
+                queueRetries -= 1
+                await gsleep(3)
+            } catch is URLError where netRetries > 0 {
+                netRetries -= 1
+                await gsleep(0.6)
+            }
+        }
+    }
+
+    private func iovSendOnce(url: URL, body: Data?, contentType: String?, token: String) async throws -> [String: Any] {
+        var request = URLRequest(url: url)
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("okhttp/4.12.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("chang-ma", forHTTPHeaderField: "vcs-app-id")
+        request.setValue("7da65c5b1c9f4951911989697ea89316", forHTTPHeaderField: "x-vcs-app-id")
+        request.setValue("mazda", forHTTPHeaderField: "app-code")
+        request.setValue("\(Int(Date().timeIntervalSince1970 * 1000))", forHTTPHeaderField: "X-VCS-Timestamp")
+        request.setValue("", forHTTPHeaderField: "X-VCS-User-Token")
+        request.setValue("", forHTTPHeaderField: "X-REQUEST-TENANTID")
+        if !token.isEmpty { request.setValue(token, forHTTPHeaderField: "token") }
+        if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        request.httpBody = body
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.decode("无响应") }
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let raw = String(data: data.prefix(300), encoding: .utf8) ?? ""
+        let serverMessage = (json?["message"] as? String) ?? (json?["msg"] as? String) ?? ""
+
+        guard (200..<300).contains(http.statusCode) else {
+            throw APIError.http(http.statusCode, serverMessage.isEmpty ? raw : serverMessage)
+        }
+        guard let json else { throw APIError.decode(raw) }
+
+        if let code = json["code"].map({ "\($0)" }), !["0", "200", "2000"].contains(code) {
+            throw APIError.server(code: code, message: serverMessage.isEmpty ? "请求失败" : serverMessage)
+        }
+        return json
+    }
+
     // MARK: - 调试探测（不走重试逻辑，直接给一行结果）
 
     func probe(_ label: String, method: String, urlString: String,
