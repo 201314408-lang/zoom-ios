@@ -27,6 +27,8 @@ final class CarStore: ObservableObject {
 
     /// 车控票（/api-auth/oauth/user/mmsToken 下发），car/data 与车控接口都要带
     private(set) var mmsToken: String?
+    /// 本次链路里失败的接口，用于把原因写进界面提示
+    private var failureNotes: [String] = []
     private var autoTask: Task<Void, Never>?
 
     // MARK: - 完整链路
@@ -66,13 +68,11 @@ final class CarStore: ObservableObject {
 
         // 2. 车控票：body 只有 {vin}
         if aborted() { return }
-        var ticket = APIClient.shared.token ?? ""
         if let v = vin {
             await pause()
             if let resp = await step("mmsToken", { try await APIClient.shared.post("/api-auth/oauth/user/mmsToken", body: ["vin": v]) }) {
                 if let t = JK.str(JK.payload(resp), ["access_token", "accessToken", "token"]) {
                     mmsToken = t
-                    ticket = t
                     log("车控票", "已获取")
                 } else {
                     log("车控票", "未返回，沿用登录 token")
@@ -80,55 +80,76 @@ final class CarStore: ObservableObject {
             }
         }
 
-        // 3. 车详：拿 carId（表单 token/vin/type=5）
+        // 3. 车辆列表：carId 的主要来源（原版就是 form token=车控票, type=0）
         if aborted() { return }
-        if let v = vin {
+        var tokensToTry = [mmsToken, APIClient.shared.token].compactMap { $0 }.filter { !$0.isEmpty }
+        if tokensToTry.isEmpty { tokensToTry = [""] }
+
+        for (index, tk) in tokensToTry.enumerated() {
+            if aborted() { return }
+            if cars.first?.carId.isEmpty == false { break }
             await pause()
-            if let detail = await step("detail-by-vin", {
-                try await APIClient.shared.postForm(
-                    "/app-third/api/v2/car/get-detail-by-vin",
-                    fields: ["token": ticket, "vin": v, "type": "5"]
-                )
-            }) {
+            let title = index == 0 ? "user/cars" : "user/cars(登录token)"
+            guard let listJSON = await step(title, {
+                try await APIClient.shared.postForm("/app-third/api/user/cars", fields: ["token": tk, "type": "0"])
+            }) else { continue }
+
+            let dicts = JK.carDicts(in: listJSON)
+            let parsed = dicts.compactMap { CarSummary(json: $0) }
+            guard !parsed.isEmpty else {
+                log("车辆列表", "解析为空")
+                continue
+            }
+            let preferred = dicts.first(where: { isDefaultCar($0) }).flatMap { CarSummary(json: $0) }
+                ?? parsed.first(where: { $0.vin == vin })
+            if let preferred { cars = [preferred] + parsed.filter { $0.carId != preferred.carId } } else { cars = parsed }
+            log("车辆列表", "\(parsed.count) 台 · carId " + ((cars.first?.carId.isEmpty == false) ? "有" : "无"))
+        }
+
+        // 3b. 列表没给 carId：按 vin 查车详（token 同样用车控票，失败再退登录 token）
+        if aborted() { return }
+        if cars.first?.carId.isEmpty != false, let v = vin {
+            for (index, tk) in tokensToTry.enumerated() {
+                if aborted() { return }
+                if cars.first?.carId.isEmpty == false { break }
+                await pause()
+                let title = index == 0 ? "detail-by-vin" : "detail-by-vin(登录token)"
+                guard let detail = await step(title, {
+                    try await APIClient.shared.postForm(
+                        "/app-third/api/v2/car/get-detail-by-vin",
+                        fields: ["token": tk, "vin": v, "type": "5"]
+                    )
+                }) else { continue }
+
                 let d = JK.payload(detail)
-                if let carId = JK.str(d, ["carId", "id"]), var car = cars.first {
-                    car.carId = carId
-                    cars = [car]
-                    log("carId", carId)
-                } else if let carId = JK.str(JK.sub(d, "carInfo"), ["carId", "id"]), var car = cars.first {
+                let carId = JK.str(d, ["carId"]) ?? JK.str(JK.sub(d, "carInfo"), ["carId"])
+                if let carId, var car = cars.first {
                     car.carId = carId
                     cars = [car]
                     log("carId", carId)
                 } else {
-                    let keys = d.keys.sorted().prefix(14).joined(separator: ",")
-                    log("carId", "车详里没取到 · 键：\(keys)")
+                    let keys = d.keys.sorted().prefix(10).joined(separator: ",")
+                    log("carId", "未返回 · 键：\(keys)")
                 }
             }
         }
 
-        // 3b. 车详没给 carId 时，退回 user/cars 再试一次
+        // 3c. 还是没 carId：拿 vin 当 carId 试一次，成不成至少能看清是参数不被认还是别的问题
         if aborted() { return }
-        if cars.first?.carId.isEmpty != false {
-            await pause()
-            if let listJSON = await step("user/cars", {
-                try await APIClient.shared.postForm("/app-third/api/user/cars", fields: ["token": ticket, "type": "0"])
-            }) {
-                let dicts = JK.carDicts(in: listJSON)
-                let parsed = dicts.compactMap { CarSummary(json: $0) }
-                if !parsed.isEmpty {
-                    let preferred = dicts.first(where: { isDefaultCar($0) }).flatMap { CarSummary(json: $0) }
-                    if let preferred { cars = [preferred] + parsed.filter { $0.carId != preferred.carId } } else { cars = parsed }
-                    log("车辆列表", "\(parsed.count) 台")
-                } else {
-                    log("车辆列表", "解析为空")
-                }
-            }
+        if cars.first?.carId.isEmpty != false, let v = vin, var car = cars.first {
+            car.carId = v
+            cars = [car]
+            log("carId", "改用 vin 兜底试车况")
         }
 
         // 4. 车况
+        if aborted() { return }
         await refreshState()
-        if errorText == nil, cars.first?.carId.isEmpty != false {
-            errorText = "没拿到 carId，车况拉不了（见调试页步骤）"
+
+        // 没 carId 时把失败原因直接写进错误提示，截图就能看出卡在哪个接口
+        if cars.first?.carId.isEmpty != false {
+            let reason = failureNotes.isEmpty ? "各接口都没返回 carId" : failureNotes.joined(separator: "；")
+            errorText = "没拿到 carId —— " + String(reason.prefix(150))
         }
     }
 
@@ -273,6 +294,7 @@ final class CarStore: ObservableObject {
             return json
         } catch {
             let detail = await NetDiag.describe(error)
+            failureNotes.append("\(title)→\(String(detail.prefix(60)))")
             replaceLine(prefix: "▷ \(title)", with: "\(title) · 失败：\(detail)")
             if errorText == nil { errorText = "\(title) 失败：\(detail)" }
             return nil
@@ -304,6 +326,7 @@ final class CarStore: ObservableObject {
         currentStep = nil
         stepLog.removeAll()
         dumps.removeAll()
+        failureNotes.removeAll()
         mmsToken = nil
     }
 }

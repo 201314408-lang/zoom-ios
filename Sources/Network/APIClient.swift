@@ -76,7 +76,7 @@ final class APIClient {
 
     /// 网关对「同一账号同时只有一个请求」有排队约束，撞上就返回
     /// HTTP 500 + 「目前您的请求排队中」。这类是瞬时的，等一会儿重试即可。
-    private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8", attempts: Int = 2) async throws -> [String: Any] {
+    private func send(url: URL, method: String, body: Data?, contentType: String = "application/json; charset=utf-8", attempts: Int = 4) async throws -> [String: Any] {
         var remaining = attempts
         while true {
             remaining -= 1

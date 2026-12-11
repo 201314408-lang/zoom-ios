@@ -76,6 +76,13 @@ struct CarHomeView: View {
             }
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
+
+            if let errorText = store.errorText {
+                Text(errorText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.red.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
